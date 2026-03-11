@@ -1,0 +1,22 @@
+{
+  "interval_up_seconds": 3.5,
+  "interval_down_seconds": 10.0,
+  "min_hold_seconds": 8.0,
+  "min_rpm": 900,
+  "max_rpm": 6900,
+  "curve": [
+    {"temp": 30, "rpm": 900},
+    {"temp": 35, "rpm": 1400},
+    {"temp": 40, "rpm": 1900},
+    {"temp": 45, "rpm": 2400},
+    {"temp": 50, "rpm": 2900},
+    {"temp": 55, "rpm": 3400},
+    {"temp": 60, "rpm": 3900},
+    {"temp": 65, "rpm": 4400},
+    {"temp": 70, "rpm": 4900},
+    {"temp": 75, "rpm": 5400},
+    {"temp": 80, "rpm": 5900},
+    {"temp": 85, "rpm": 6400},
+    {"temp": 90, "rpm": 6900}
+  ]
+}

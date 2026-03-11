@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+import json
+import os
+import signal
+import time
+from pathlib import Path
+
+CONFIG_PATH = '/etc/linuwu-fan-curve.json'
+LOG_PATH = '/var/log/linuwu-fan-curve.log'
+FAN_SPEED_PATH = '/sys/module/linuwu_sense/drivers/platform:acer-wmi/acer-wmi/nitro_sense/fan_speed'
+HWMON_BASE = '/sys/module/linuwu_sense/drivers/platform:acer-wmi/acer-wmi/hwmon'
+
+
+def log(msg):
+    ts = time.strftime('%Y-%m-%d %H:%M:%S')
+    line = f"{ts} {msg}\n"
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        with open(LOG_PATH, 'a') as f:
+            f.write(line)
+    except Exception:
+        pass
+
+
+def read_json(path):
+    try:
+        with open(path, 'r') as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def find_hwmon_dir():
+    base = Path(HWMON_BASE)
+    if not base.exists():
+        return None
+    for d in base.glob('hwmon*'):
+        name = (d / 'name')
+        if name.exists():
+            return d
+    return None
+
+
+def read_temp_c(hwmon_dir):
+    temps = []
+    for f in hwmon_dir.glob('temp*_input'):
+        try:
+            val = int(f.read_text().strip())
+            temps.append(val / 1000)
+        except Exception:
+            pass
+    if temps:
+        return int(round(max(temps)))
+    return None
+
+
+def read_fan_rpms(hwmon_dir):
+    rpms = []
+    for f in hwmon_dir.glob('fan*_input'):
+        try:
+            rpms.append(int(f.read_text().strip()))
+        except Exception:
+            pass
+    return rpms
+
+
+def rpm_to_percent(rpm, min_rpm, max_rpm):
+    if rpm <= min_rpm:
+        return 0
+    if rpm >= max_rpm:
+        return 100
+    return int(round((rpm - min_rpm) * 100 / (max_rpm - min_rpm)))
+
+
+def pick_target_rpm(temp_c, curve):
+    target = curve[0]['rpm']
+    for step in curve:
+        if temp_c >= step['temp']:
+            target = step['rpm']
+    return target
+
+
+def set_fan_percent(pct):
+    pct = max(0, min(100, int(pct)))
+    val = f"{pct},{pct}"
+    with open(FAN_SPEED_PATH, 'w') as f:
+        f.write(val)
+
+
+def set_auto():
+    try:
+        with open(FAN_SPEED_PATH, 'w') as f:
+            f.write('0,0')
+    except Exception:
+        pass
+
+
+def main():
+    cfg = read_json(CONFIG_PATH) or {}
+    interval_up = float(cfg.get('interval_up_seconds', 3.5))
+    interval_down = float(cfg.get('interval_down_seconds', 10.0))
+    min_hold = float(cfg.get('min_hold_seconds', 8.0))
+    min_rpm = int(cfg.get('min_rpm', 900))
+    max_rpm = int(cfg.get('max_rpm', 6900))
+    curve = cfg.get('curve') or []
+
+    if not curve:
+        log('No curve defined; exiting')
+        return
+
+    hwmon_dir = find_hwmon_dir()
+    if hwmon_dir is None:
+        log('No hwmon dir found; exiting')
+        return
+
+    log(f"Starting linuwu-fan-curve up={interval_up}s down={interval_down}s hold={min_hold}s min_rpm={min_rpm} max_rpm={max_rpm}")
+
+    def handle_sig(_signum, _frame):
+        log('Signal received, setting auto and exiting')
+        set_auto()
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, handle_sig)
+    signal.signal(signal.SIGINT, handle_sig)
+
+    last_pct = None
+    last_change = 0.0
+
+    while True:
+        temp_c = read_temp_c(hwmon_dir)
+        if temp_c is None:
+            log('Temp read failed; keeping last setting')
+            time.sleep(interval_up)
+            continue
+
+        target_rpm = pick_target_rpm(temp_c, curve)
+        pct = rpm_to_percent(target_rpm, min_rpm, max_rpm)
+        now = time.time()
+
+        if last_pct is None:
+            last_pct = pct
+            last_change = now
+
+        if pct > last_pct:
+            # react faster on rising temp
+            try:
+                set_fan_percent(pct)
+                rpms = read_fan_rpms(hwmon_dir)
+                log(f"temp={temp_c}C target_rpm={target_rpm} pct={pct} rpms={rpms}")
+                last_pct = pct
+                last_change = now
+            except Exception as e:
+                log(f"set_fan_percent failed: {e}")
+            time.sleep(interval_up)
+            continue
+
+        if pct < last_pct:
+            # slow down on cooling and honor minimum hold time
+            if (now - last_change) < min_hold:
+                time.sleep(interval_down)
+                continue
+            try:
+                set_fan_percent(pct)
+                rpms = read_fan_rpms(hwmon_dir)
+                log(f"temp={temp_c}C target_rpm={target_rpm} pct={pct} rpms={rpms}")
+                last_pct = pct
+                last_change = now
+            except Exception as e:
+                log(f"set_fan_percent failed: {e}")
+            time.sleep(interval_down)
+            continue
+
+        # unchanged
+        time.sleep(interval_up)
+
+
+if __name__ == '__main__':
+    main()

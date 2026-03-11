@@ -1,0 +1,13 @@
+[Unit]
+Description=Linuwu Sense fan curve controller
+After=linuwu_sense.service
+Requires=linuwu_sense.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/linuwu-fan-curve
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
